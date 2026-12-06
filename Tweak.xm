@@ -1,13 +1,21 @@
 // HDMIFix
-// 修复 iOS 连接 HDMI / 外接显示屏后，部分 App（美团、MeloNX 等）整体黑屏的问题。
+// 修复 iOS 连接 HDMI / 外接显示屏后，部分 App（美团、MeloNX 等）主屏黑屏的问题。
 //
-// 原理：
-//   接上外接显示后，iOS 会把当前屏幕标记为 "captured"（被捕获），
-//   并把外接屏放进 +[UIScreen screens]。
-//   不少 App（防录屏保护、模拟器渲染、视频播放器）一旦检测到
-//   isCaptured == YES 或 screens.count > 1，就会挂上黑色保护层 /
-//   把渲染目标切到外接屏，于是主屏就黑了。
-//   本 tweak 在目标 App 进程内把这些判断全部伪装成"单屏、未被捕获"。
+// 有两类完全不同的成因，本 tweak 两路都管：
+//
+//  A. 防录屏型（美团这类）：
+//     接上外接屏后 UIScreen.isCaptured == YES，App 以为自己正在被录制，
+//     挂上黑色保护层。
+//     → 伪装 isCaptured / 屏蔽 capturedDidChange 通知。
+//
+//  B. 专属外接屏型（MeloNX 这类模拟器 / 播放器）：
+//     App 在 Info.plist 里声明了
+//       UIWindowSceneSessionRoleExternalDisplay
+//       UIWindowSceneSessionRoleExternalDisplayNonInteractive
+//     系统就会为它创建一个独立的 external UIWindowScene，App 把游戏画面
+//     渲染到那块屏上，手机主 scene 只剩黑底。
+//     → 让 external scene 的 delegate 不接管（不建 window），
+//       并让 connectedScenes / UIScreen.screens 都看不到外接屏。
 //
 // 适用：iOS 15.0 ~ 17.x，rootless 越狱（Dopamine 3.x / palera1n rootless）
 
@@ -15,11 +23,14 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <substrate.h>
+#import <string.h>
+#import <stdlib.h>
 
 #pragma mark - 配置
 
-static BOOL gFakeNotCaptured = YES;      // 伪装：屏幕没有被捕获/录屏
-static BOOL gHideExternalScreen = YES;   // 伪装：只有一块主屏
+static BOOL gFakeNotCaptured = YES;         // 伪装：屏幕没有被捕获/录屏
+static BOOL gHideExternalScreen = YES;      // 伪装：只有一块主屏
+static BOOL gBlockExternalScene = YES;      // 不让 external scene 接管画面
 static BOOL gDisableExternalPlayback = YES; // 关闭 AVPlayer 外接播放分支
 
 static NSDictionary *HDMILoadConfig(void) {
@@ -81,7 +92,63 @@ static BOOL HDMIReadFlag(NSDictionary *cfg, NSString *key, BOOL fallback) {
 
 %end
 
-#pragma mark - 组 3：关闭 AVPlayer 外接播放
+#pragma mark - 组 3：隔离 external scene
+
+%group SceneFix
+
+%hook UIApplication
+- (NSSet *)connectedScenes {
+    NSSet *all = %orig;
+    NSMutableSet *filtered = [NSMutableSet setWithCapacity:all.count];
+    for (UIScene *scene in all) {
+        NSString *role = scene.session.role;
+        if (role && [role hasPrefix:@"UIWindowSceneSessionRoleExternalDisplay"]) continue;
+        [filtered addObject:scene];
+    }
+    return filtered;
+}
+%end
+
+%end
+
+static void HDMINoopSceneConnect(id self, SEL _cmd, UIScene *scene,
+                                 UISceneSession *session, UISceneConnectionOptions *options) {
+    NSLog(@"[HDMIFix] blocked external scene delegate: %@",
+          NSStringFromClass(object_getClass(self)));
+}
+
+// 把名字里带 ExternalDisplay / ExternalScene 的 scene delegate 全部改成空实现，
+// 让它不去构建那个"专属外接屏画面"。
+static void HDMIDisableExternalSceneDelegates(void) {
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return;
+
+    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+    if (!classes) return;
+    count = objc_getClassList(classes, count);
+
+    SEL sel = @selector(scene:willConnectToSession:options:);
+    int hit = 0;
+
+    for (int i = 0; i < count; i++) {
+        Class cls = classes[i];
+        const char *name = class_getName(cls);
+        if (!name) continue;
+        if (!strstr(name, "ExternalDisplay") && !strstr(name, "ExternalScene")) continue;
+
+        Method m = class_getInstanceMethod(cls, sel);
+        if (!m) continue;
+
+        method_setImplementation(m, (IMP)HDMINoopSceneConnect);
+        hit++;
+        NSLog(@"[HDMIFix] patched scene delegate: %s", name);
+    }
+
+    free(classes);
+    if (hit) NSLog(@"[HDMIFix] patched %d external scene delegate(s)", hit);
+}
+
+#pragma mark - 组 4：关闭 AVPlayer 外接播放
 
 %group AVFix
 
@@ -111,7 +178,6 @@ static void HDMIHookPrivateBool(Class cls, const char *name) {
     @autoreleasepool {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
 
-        // SpringBoard / 系统壳进程不动，避免影响真正的外接屏输出
         if ([bid isEqualToString:@"com.apple.springboard"] ||
             [bid isEqualToString:@"com.apple.SpringBoard"] ||
             [bid isEqualToString:@"com.apple.backboardd"]) {
@@ -121,17 +187,30 @@ static void HDMIHookPrivateBool(Class cls, const char *name) {
         NSDictionary *cfg = HDMILoadConfig();
         gFakeNotCaptured = HDMIReadFlag(cfg, @"fakeNotCaptured", YES);
         gHideExternalScreen = HDMIReadFlag(cfg, @"hideExternalScreen", YES);
+        gBlockExternalScene = HDMIReadFlag(cfg, @"blockExternalScene", YES);
         gDisableExternalPlayback = HDMIReadFlag(cfg, @"disableExternalPlayback", YES);
 
         if (gFakeNotCaptured) {
             %init(NoCapture);
-            // 部分 App 走私有 getter
             HDMIHookPrivateBool(objc_getClass("UIScreen"), "_isCaptured");
             HDMIHookPrivateBool(objc_getClass("UIApplication"), "_isCaptured");
         }
 
         if (gHideExternalScreen) {
             %init(NoExternal);
+        }
+
+        if (gBlockExternalScene) {
+            %init(SceneFix);
+            HDMIDisableExternalSceneDelegates();
+            // Swift 的 delegate 类可能稍后才注册，启动完成时再扫一遍
+            [[NSNotificationCenter defaultCenter]
+             addObserverForName:UIApplicationDidFinishLaunchingNotification
+                         object:nil
+                          queue:nil
+                     usingBlock:^(NSNotification *note) {
+                HDMIDisableExternalSceneDelegates();
+            }];
         }
 
         if (gDisableExternalPlayback && objc_getClass("AVPlayer")) {
