@@ -7,16 +7,27 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
-    timeout-minutes: 40
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install toolchain
+      - name: Install dependencies
         run: |
-          brew install ldid xz || brew install ldid
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y make clang lld libssl-dev xz-utils curl git perl zip unzip dpkg fakeroot
+          if ! command -v ldid >/dev/null 2>&1; then
+            sudo apt-get install -y ldid || true
+          fi
+          if ! command -v ldid >/dev/null 2>&1; then
+            echo "ldid not in apt, downloading..."
+            curl -fL https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64 -o /tmp/ldid
+            sudo install -m 755 /tmp/ldid /usr/local/bin/ldid
+          fi
+          ldid -h || true
 
       - name: Setup Theos
         run: |
@@ -26,13 +37,13 @@ jobs:
           mkdir -p "$HOME/theos/sdks"
           cp -R /tmp/sdks/*.sdk "$HOME/theos/sdks/"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
-          echo "--- available SDKs ---"
+          echo "--- SDKs ---"
           ls "$HOME/theos/sdks"
 
       - name: Resolve SDK version
         run: |
-          SDK_VER=$(ls "$HOME/theos/sdks" | grep -E '^iPhoneOS[0-9.]+\.sdk$' | sed -E 's/^iPhoneOS//; s/\.sdk$//' | sort -t. -k1,1n -k2,2n | tail -1)
-          echo "Using SDK $SDK_VER"
+          SDK_VER=$(ls "$HOME/theos/sdks" | grep -E '^iPhoneOS[0-9.]+\.sdk$' | sed -E 's/^iPhoneOS//; s/\.sdk$//' | sort -V | tail -1)
+          echo "Using SDK: $SDK_VER"
           echo "SDK_VER=$SDK_VER" >> "$GITHUB_ENV"
 
       - name: Build
@@ -49,9 +60,6 @@ jobs:
           mkdir -p dist
           cp packages/*.deb dist/
           find .theos -path '*obj*' -name '*.dylib' -exec cp -v {} dist/ \; || true
-          if [ -f dist/HDMIFix.dylib ]; then
-            (cd dist && ldid -S HDMIFix.dylib || true)
-          fi
           echo "--- dist ---"
           ls -la dist/
 
