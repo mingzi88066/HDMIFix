@@ -1,0 +1,9 @@
+Package: com.mingzi.hdmifix
+Name: HDMIFix
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: 修复连接 HDMI / 外接显示屏后部分 App（美团、MeloNX 等）黑屏：向 App 伪装"屏幕未被捕获"并隐藏外接屏
+Maintainer: mingzi
+Author: mingzi
+Section: Tweaks
+Depends: mobilesubstrate | ellekit, firmware (>= 15.0)

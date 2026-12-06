@@ -1,0 +1,64 @@
+name: Build HDMIFix
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          brew install ldid xz || brew install ldid
+
+      - name: Setup Theos
+        run: |
+          set -e
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          git clone --depth 1 https://github.com/theos/sdks.git /tmp/sdks
+          mkdir -p "$HOME/theos/sdks"
+          cp -R /tmp/sdks/*.sdk "$HOME/theos/sdks/"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "--- available SDKs ---"
+          ls "$HOME/theos/sdks"
+
+      - name: Resolve SDK version
+        run: |
+          SDK_VER=$(ls "$HOME/theos/sdks" | grep -E '^iPhoneOS[0-9.]+\.sdk$' | sed -E 's/^iPhoneOS//; s/\.sdk$//' | sort -t. -k1,1n -k2,2n | tail -1)
+          echo "Using SDK $SDK_VER"
+          echo "SDK_VER=$SDK_VER" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          set -e
+          make clean || true
+          make package FINALPACKAGE=1 DEBUG=0 TARGET=iphone:clang:${SDK_VER}:15.0 -j4
+          echo "--- packages ---"
+          ls -la packages/
+
+      - name: Collect artifacts
+        run: |
+          set -e
+          mkdir -p dist
+          cp packages/*.deb dist/
+          find .theos -path '*obj*' -name '*.dylib' -exec cp -v {} dist/ \; || true
+          if [ -f dist/HDMIFix.dylib ]; then
+            (cd dist && ldid -S HDMIFix.dylib || true)
+          fi
+          echo "--- dist ---"
+          ls -la dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HDMIFix-build
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
