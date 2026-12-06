@@ -18,16 +18,17 @@ jobs:
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y make clang lld libssl-dev xz-utils curl git perl zip unzip dpkg fakeroot
+          sudo apt-get install -y make clang lld llvm libssl-dev xz-utils curl git perl zip unzip dpkg fakeroot libtinfo5 || \
+          sudo apt-get install -y make clang lld llvm libssl-dev xz-utils curl git perl zip unzip dpkg fakeroot
           if ! command -v ldid >/dev/null 2>&1; then
             sudo apt-get install -y ldid || true
           fi
           if ! command -v ldid >/dev/null 2>&1; then
-            echo "ldid not in apt, downloading..."
             curl -fL https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64 -o /tmp/ldid
             sudo install -m 755 /tmp/ldid /usr/local/bin/ldid
           fi
-          ldid -h || true
+          echo "clang: $(clang --version | head -1)"
+          echo "ldid: $(command -v ldid)"
 
       - name: Setup Theos
         run: |
@@ -37,8 +38,38 @@ jobs:
           mkdir -p "$HOME/theos/sdks"
           cp -R /tmp/sdks/*.sdk "$HOME/theos/sdks/"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
-          echo "--- SDKs ---"
           ls "$HOME/theos/sdks"
+
+      - name: Build Linux toolchain shim
+        run: |
+          set -e
+          BIN="$HOME/theos/toolchain/linux/iphone/bin"
+          mkdir -p "$BIN"
+
+          CLANG=$(command -v clang)
+          CLANGXX=$(command -v clang++)
+          LD64=$(find /usr -name 'ld64.lld*' -type f 2>/dev/null | head -1)
+          [ -z "$LD64" ] && LD64=$(command -v ld64.lld || true)
+          echo "CLANG=$CLANG CLANGXX=$CLANGXX LD64=$LD64"
+          if [ -z "$LD64" ]; then echo "no ld64.lld found"; exit 1; fi
+
+          printf '#!/bin/sh\nexec %s --ld-path=%s "$@"\n' "$CLANG" "$LD64" > "$BIN/clang"
+          printf '#!/bin/sh\nexec %s --ld-path=%s "$@"\n' "$CLANGXX" "$LD64" > "$BIN/clang++"
+          chmod +x "$BIN/clang" "$BIN/clang++"
+
+          for t in strip ar ranlib nm; do
+            src=$(command -v llvm-$t || true)
+            [ -n "$src" ] && ln -sf "$src" "$BIN/$t"
+          done
+
+          if command -v llvm-lipo >/dev/null 2>&1; then
+            ln -sf "$(command -v llvm-lipo)" "$BIN/lipo"
+          else
+            printf '#!/bin/sh\n# minimal lipo: single-arch only\nout=""; inputs=""\nwhile [ $# -gt 0 ]; do\n  case "$1" in\n    -output) out="$2"; shift 2;;\n    -create|-thin|-fat) shift;;\n    *) inputs="$inputs $1"; shift;;\n  esac\ndone\nset -- $inputs\n[ -n "$out" ] && cp "$1" "$out"\n' > "$BIN/lipo"
+            chmod +x "$BIN/lipo"
+          fi
+
+          ls -la "$BIN"
 
       - name: Resolve SDK version
         run: |
