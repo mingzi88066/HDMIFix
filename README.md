@@ -31,6 +31,14 @@
 5. `-[UIWindow setScreen:]` → 强制主屏
 6. `-[AVPlayer allowsExternalPlayback]` → `NO`（含 setter 与 `isExternalPlaybackActive`）
 7. 兜底 hook 私有的 `-[UIScreen _isCaptured]` / `-[UIApplication _isCaptured]`
+8. `-[UIApplication connectedScenes]` 过滤掉 external display 的 scene
+9. 把 `*ExternalDisplay*` / `*ExternalScene*` 的 `UIWindowSceneDelegate` 的 `scene:willConnectToSession:options:` 改成空实现
+
+第 8、9 条专治 MeloNX 这类 App：它们在 `Info.plist` 里声明了
+`UIWindowSceneSessionRoleExternalDisplay`，接上显示器后系统会另开一个
+external scene 并把游戏画面渲染过去，手机那块屏本来就没有内容（不是被遮住）。
+拦掉 delegate 之后，App 只能退回单屏渲染路径，画面就回到手机上了。
+
 
 SpringBoard / backboardd 进程里直接 return，不干扰系统真正的外接屏输出，所以**外接屏本身照常显示画面**。
 
