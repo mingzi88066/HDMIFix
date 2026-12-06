@@ -237,7 +237,10 @@ static void HDMIInstallSceneConfigInterceptor(void) {
     SEL sel = @selector(application:configurationForConnectingSceneSession:options:);
     Method m = class_getInstanceMethod(cls, sel);
     if (m) {
-        gOrigSceneConfig = (void *)method_getImplementation(m);
+        gOrigSceneConfig = (UISceneConfiguration *(*)(id, SEL, UIApplication *,
+                                                       UISceneSession *,
+                                                       UISceneConnectionOptions *))
+                           method_getImplementation(m);
         method_setImplementation(m, (IMP)HDMISceneConfigForSession);
         HDMILogv(@"scene config interceptor: swizzled on %s", class_getName(cls));
     } else {
