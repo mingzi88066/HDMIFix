@@ -212,18 +212,19 @@ static Class HDMIFindAppDelegateClass(void) {
     NSString *prefix = exe.length ? [exe stringByAppendingString:@"."] : nil;
 
     Class found = Nil;
+    Class fallback = Nil;
     for (int i = 0; i < count; i++) {
-        const char *n = class_getName(classes[i]);
-        if (!n) continue;
-        if (!strstr(n, "AppDelegate")) continue;
-        if (!class_conformsToProtocol(classes[i], @protocol(UIApplicationDelegate))) continue;
-        NSString *full = [NSString stringWithUTF8String:n];
-        if (prefix && ![full hasPrefix:prefix]) continue;
-        found = classes[i];
-        break;
+        // Swift 类在 runtime 里的 class_getName 是 mangled 名
+        // （_TtC6MeloNX11AppDelegate），必须用 NSStringFromClass 拿可读名。
+        NSString *full = NSStringFromClass(classes[i]);
+        if (![full containsString:@"AppDelegate"]) continue;
+        if (prefix && [full hasPrefix:prefix]) { found = classes[i]; break; }
+        if (!fallback && class_conformsToProtocol(classes[i], @protocol(UIApplicationDelegate))) {
+            fallback = classes[i];
+        }
     }
     free(classes);
-    return found;
+    return found ?: fallback;
 }
 
 static void HDMIInstallSceneConfigInterceptor(void) {
@@ -273,12 +274,13 @@ static void HDMIDisableExternalSceneDelegates(void) {
 
     for (int i = 0; i < count; i++) {
         Class cls = classes[i];
-        const char *name = class_getName(cls);
-        if (!name) continue;
-        if (!strstr(name, "ExternalDisplay") &&
-            !strstr(name, "ExternalScene") &&
-            !strstr(name, "Airplay") &&
-            !strstr(name, "AirPlay")) continue;
+        // 同样用可读类名判断，Swift 类才是 "MeloNX.ExternalDisplaySceneDelegate"
+        NSString *full = NSStringFromClass(cls);
+        if (!full.length) continue;
+        if (![full containsString:@"ExternalDisplay"] &&
+            ![full containsString:@"ExternalScene"] &&
+            ![full containsString:@"Airplay"] &&
+            ![full containsString:@"AirPlay"]) continue;
 
         BOOL already = NO;
         for (int k = 0; k < sPatchedCount; k++) {
@@ -293,11 +295,12 @@ static void HDMIDisableExternalSceneDelegates(void) {
         if (sPatchedCount < 64) sPatched[sPatchedCount++] = cls;
         gSceneDelegateHits++;
 
-        if (strlen(gHitClassNames) < sizeof(gHitClassNames) - 128) {
+        const char *name = [full UTF8String];
+        if (name && strlen(gHitClassNames) < sizeof(gHitClassNames) - 128) {
             strncat(gHitClassNames, name, sizeof(gHitClassNames) - strlen(gHitClassNames) - 2);
             strncat(gHitClassNames, ",", sizeof(gHitClassNames) - strlen(gHitClassNames) - 2);
         }
-        HDMILogv(@"patched scene delegate: %s", name);
+        HDMILogv(@"patched scene delegate: %@", full);
     }
 
     free(classes);
