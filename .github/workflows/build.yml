@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-macos:
+  build:
     runs-on: macos-15
-    continue-on-error: true
     timeout-minutes: 40
+
     steps:
       - uses: actions/checkout@v4
 
@@ -34,88 +34,22 @@ jobs:
           echo "SDK $SDK_VER"
           make clean || true
           make package FINALPACKAGE=1 DEBUG=0 TARGET=iphone:clang:${SDK_VER}:15.0 -j4
-          mkdir -p dist && cp packages/*.deb dist/
-          find .theos -path '*obj*' -name '*.dylib' -exec cp -v {} dist/ \; || true
+          ls -la packages/
+
+      - name: Collect artifacts
+        run: |
+          set -e
+          mkdir -p dist
+          cp packages/*.deb dist/
+          cp .theos/obj/arm64/HDMIFix.dylib dist/ 2>/dev/null || \
+            find .theos/obj -name 'HDMIFix.dylib' -exec cp {} dist/ \;
+          ldid -S dist/HDMIFix.dylib || true
+          (cd dist && zip -q HDMIFix-TrollFools.zip HDMIFix.dylib)
+          file dist/HDMIFix.dylib
           ls -la dist/
 
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: HDMIFix-macos
+          name: HDMIFix-build
           path: dist/
-          if-no-files-found: warn
-
-  build-linux:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install dependencies
-        run: |
-          set -e
-          sudo apt-get update
-          sudo apt-get install -y make clang lld llvm libssl-dev xz-utils curl git perl zip unzip dpkg fakeroot
-          sudo apt-get install -y lld-21 lld-20 lld-19 lld-18 || true
-          if ! command -v ldid >/dev/null 2>&1; then sudo apt-get install -y ldid || true; fi
-          if ! command -v ldid >/dev/null 2>&1; then
-            curl -fL https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64 -o /tmp/ldid
-            sudo install -m 755 /tmp/ldid /usr/local/bin/ldid
-          fi
-          echo "=== ld64 candidates ==="
-          find /usr -name 'ld64.lld*' -type f 2>/dev/null | grep -v '\.exe$' | head
-          echo "=== lld pkg files ==="
-          dpkg -L lld 2>/dev/null | grep -i lld | head -20 || true
-
-      - name: Setup Theos
-        run: |
-          set -e
-          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
-          git clone --depth 1 https://github.com/theos/sdks.git /tmp/sdks
-          mkdir -p "$HOME/theos/sdks"
-          cp -R /tmp/sdks/*.sdk "$HOME/theos/sdks/"
-          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
-
-      - name: Build Linux toolchain shim
-        run: |
-          set -e
-          BIN="$HOME/theos/toolchain/linux/iphone/bin"
-          mkdir -p "$BIN"
-          CLANG=$(command -v clang); CLANGXX=$(command -v clang++)
-          LD64=$(command -v ld64.lld || true)
-          if [ -z "$LD64" ]; then
-            LD64=$(find /usr/lib/llvm-* /usr/bin -maxdepth 4 -type f -name 'ld64.lld*' ! -name '*.exe' 2>/dev/null | head -1)
-          fi
-          echo "CLANG=$CLANG LD64=$LD64"
-          [ -z "$LD64" ] && { echo "FATAL: ld64.lld missing"; exit 1; }
-          printf '#!/bin/sh\nexec %s --ld-path=%s "$@"\n' "$CLANG" "$LD64" > "$BIN/clang"
-          printf '#!/bin/sh\nexec %s --ld-path=%s "$@"\n' "$CLANGXX" "$LD64" > "$BIN/clang++"
-          chmod +x "$BIN/clang" "$BIN/clang++"
-          for t in strip ar ranlib nm; do
-            src=$(command -v llvm-$t || true); [ -n "$src" ] && ln -sf "$src" "$BIN/$t"
-          done
-          if command -v llvm-lipo >/dev/null 2>&1; then
-            ln -sf "$(command -v llvm-lipo)" "$BIN/lipo"
-          else
-            printf '#!/bin/sh\nout=""; ins=""\nwhile [ $# -gt 0 ]; do case "$1" in -output) out="$2"; shift 2;; -create|-thin|-fat) shift;; *) ins="$ins $1"; shift;; esac; done\nset -- $ins\n[ -n "$out" ] && cp "$1" "$out"\n' > "$BIN/lipo"
-            chmod +x "$BIN/lipo"
-          fi
-
-      - name: Build
-        run: |
-          set -e
-          SDK_VER=$(ls "$HOME/theos/sdks" | grep -E '^iPhoneOS[0-9.]+\.sdk$' | sed -E 's/^iPhoneOS//; s/\.sdk$//' | sort -V | tail -1)
-          echo "SDK $SDK_VER"
-          make clean || true
-          make package FINALPACKAGE=1 DEBUG=0 TARGET=iphone:clang:${SDK_VER}:15.0 -j4
-          mkdir -p dist && cp packages/*.deb dist/
-          find .theos -path '*obj*' -name '*.dylib' -exec cp -v {} dist/ \; || true
-          ls -la dist/
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: HDMIFix-linux
-          path: dist/
-          if-no-files-found: warn
+          if-no-files-found: error
